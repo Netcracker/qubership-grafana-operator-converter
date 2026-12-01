@@ -24,11 +24,11 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GO111MODULE=on \
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # renovate: datasource=repology depName=alpine_3_24/busybox versioning=apk syncWith=alpine
-ARG BUSYBOX_VERSION=1.37.0-r31
+ARG BUSYBOX_VERSION=1.37.0-r32
 # renovate: datasource=repology depName=alpine_3_24/libretls versioning=apk syncWith=alpine
 ARG LIBRETLS_VERSION=3.8.1-r0
 # renovate: datasource=repology depName=alpine_3_24/openssl versioning=apk syncWith=alpine
-ARG OPENSSL_VERSION=3.5.9-r2
+ARG OPENSSL_VERSION=3.5.10-r0
 # renovate: datasource=repology depName=alpine_3_24/zlib versioning=apk syncWith=alpine
 ARG ZLIB_VERSION=1.4-r0
 
