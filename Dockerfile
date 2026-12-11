@@ -21,15 +21,15 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" GO111MODULE=on \
     go build -a -o converter main.go
 
 # Use alpine as minimal base image to package the converter binary
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
-# renovate: datasource=repology depName=alpine_3_24/busybox versioning=apk syncWith=alpine
+# renovate: datasource=repology depName=alpine_3_25/busybox versioning=apk syncWith=alpine
 ARG BUSYBOX_VERSION=1.37.0-r32
-# renovate: datasource=repology depName=alpine_3_24/libretls versioning=apk syncWith=alpine
+# renovate: datasource=repology depName=alpine_3_25/libretls versioning=apk syncWith=alpine
 ARG LIBRETLS_VERSION=3.8.1-r0
-# renovate: datasource=repology depName=alpine_3_24/openssl versioning=apk syncWith=alpine
+# renovate: datasource=repology depName=alpine_3_25/openssl versioning=apk syncWith=alpine
 ARG OPENSSL_VERSION=3.5.10-r0
-# renovate: datasource=repology depName=alpine_3_24/zlib versioning=apk syncWith=alpine
+# renovate: datasource=repology depName=alpine_3_25/zlib versioning=apk syncWith=alpine
 ARG ZLIB_VERSION=1.4-r0
 
 RUN apk add --no-cache --upgrade \
