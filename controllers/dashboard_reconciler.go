@@ -62,6 +62,9 @@ func (c *ConverterController) enqueueSourceDashboard(object any) {
 	c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: dashboard.Name})
 }
 
+// enqueueTargetDashboard queues the legacy dashboard that a v1beta1 dashboard event affects.
+// A converter copy maps to its source. A dashboard without the ownership marker maps to the
+// legacy dashboard with the same name, because its presence decides whether that one is converted.
 func (c *ConverterController) enqueueTargetDashboard(object any) {
 	dashboard, ok := object.(*v1beta1.GrafanaDashboard)
 	if !ok {
@@ -69,6 +72,7 @@ func (c *ConverterController) enqueueTargetDashboard(object any) {
 		return
 	}
 	if !isConverterManaged(dashboard) {
+		c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: dashboard.Name})
 		return
 	}
 	c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: sourceDashboardName(dashboard.Name)})
@@ -88,6 +92,10 @@ func (c *ConverterController) enqueueUpdatedTargetDashboard(oldObject, newObject
 		return
 	}
 	c.dashboardQueue.Add(dashboardQueueItem{Namespace: newDashboard.Namespace, Name: sourceDashboardName(newDashboard.Name)})
+	if isConverterManaged(oldDashboard) != isConverterManaged(newDashboard) {
+		// The dashboard changed owner, which also affects a legacy dashboard with the same name.
+		c.dashboardQueue.Add(dashboardQueueItem{Namespace: newDashboard.Namespace, Name: newDashboard.Name})
+	}
 }
 
 func (c *ConverterController) enqueueDeletedTargetDashboard(object any) {
@@ -213,6 +221,15 @@ func (c *ConverterController) reconcileDashboard(ctx context.Context, item dashb
 		return c.deleteManagedDashboardTarget(ctx, source.Namespace, convertedDashboardName(source.Name))
 	}
 
+	replaced, err := c.replacedByUnmanagedDashboard(ctx, source)
+	if err != nil {
+		return err
+	}
+	if replaced {
+		c.log.Info("Skipped GrafanaDashboard conversion: a v1beta1 dashboard with the same name has another owner", "name", source.Name, "namespace", source.Namespace)
+		return c.deleteManagedDashboardTarget(ctx, source.Namespace, convertedDashboardName(source.Name))
+	}
+
 	desired := c.convertGrafanaDashboard(source)
 	if resolveErr := c.resolveGzipConfigMapReference(ctx, source, desired); resolveErr != nil {
 		return resolveErr
@@ -252,6 +269,21 @@ func (c *ConverterController) reconcileDashboard(ctx context.Context, item dashb
 	}
 	c.log.Info("Updated target GrafanaDashboard", "name", updated.Name, "namespace", updated.Namespace, "uid", updated.UID)
 	return nil
+}
+
+// replacedByUnmanagedDashboard reports whether a v1beta1 dashboard without the converter
+// ownership marker has the namespace and name of source. Such a dashboard is the replacement
+// that another owner published. Grafana Operator deletes a Grafana dashboard that has the same
+// title and folder but another UID, so a converter copy next to it can remove that dashboard.
+func (c *ConverterController) replacedByUnmanagedDashboard(ctx context.Context, source *v1alpha1.GrafanaDashboard) (bool, error) {
+	dashboard, err := c.v1beta1clientset.GrafanaIntegreatlyV1beta1().GrafanaDashboards(source.Namespace).Get(ctx, source.Name, metav1.GetOptions{})
+	if err != nil {
+		if apierrs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get v1beta1 GrafanaDashboard with the source name: %w", err)
+	}
+	return !isConverterManaged(dashboard), nil
 }
 
 func (c *ConverterController) resolveGzipConfigMapReference(ctx context.Context, source *v1alpha1.GrafanaDashboard, desired *v1beta1.GrafanaDashboard) error {

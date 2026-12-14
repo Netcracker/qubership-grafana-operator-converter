@@ -778,13 +778,43 @@ func startDashboardTestWorker(t *testing.T, controller *ConverterController) {
 	})
 }
 
-func TestReconcileDashboardLeavesDashboardNamedLikeSourceUntouched(t *testing.T) {
-	source := testSourceDashboard("sample", "source-uid", "desired")
-	foreign := &v1beta1.GrafanaDashboard{
-		ObjectMeta: metav1.ObjectMeta{Name: source.Name, Namespace: source.Namespace},
-		Spec:       v1beta1.GrafanaDashboardSpec{Json: "foreign"},
+func testUnmanagedDashboard(name string) *v1beta1.GrafanaDashboard {
+	return &v1beta1.GrafanaDashboard{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "product-a", UID: types.UID("unmanaged-" + name)},
+		Spec:       v1beta1.GrafanaDashboardSpec{Json: "unmanaged"},
 	}
-	betaClient := v1beta1fake.NewSimpleClientset(foreign)
+}
+
+func TestUnmanagedDashboardNamedLikeSource(t *testing.T) {
+	for name, existing := range map[string][]runtime.Object{
+		"prevents conversion":        {testUnmanagedDashboard("sample")},
+		"replaces the existing copy": {testUnmanagedDashboard("sample"), testTargetDashboard("sample", "desired")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := testSourceDashboard("sample", "source-uid", "desired")
+			betaClient := v1beta1fake.NewSimpleClientset(existing...)
+			controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
+
+			require.NoError(t, controller.reconcileDashboard(context.Background(), dashboardQueueItem{
+				Namespace: source.Namespace,
+				Name:      source.Name,
+			}))
+
+			targets := betaClient.GrafanaIntegreatlyV1beta1().GrafanaDashboards(source.Namespace)
+			_, err := targets.Get(context.Background(), convertedDashboardName(source.Name), metav1.GetOptions{})
+			assert.True(t, apierrs.IsNotFound(err), "get converted copy: %v", err)
+			unmanaged, err := targets.Get(context.Background(), source.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, testUnmanagedDashboard("sample"), unmanaged)
+		})
+	}
+}
+
+func TestManagedDashboardNamedLikeSourceDoesNotPreventConversion(t *testing.T) {
+	source := testSourceDashboard("sample", "source-uid", "desired")
+	oldCopy := testUnmanagedDashboard("sample")
+	oldCopy.Labels = map[string]string{managedByOperatorLabelKey: managedByOperatorLabelValue}
+	betaClient := v1beta1fake.NewSimpleClientset(oldCopy)
 	controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
 
 	require.NoError(t, controller.reconcileDashboard(context.Background(), dashboardQueueItem{
@@ -793,13 +823,94 @@ func TestReconcileDashboardLeavesDashboardNamedLikeSourceUntouched(t *testing.T)
 	}))
 
 	targets := betaClient.GrafanaIntegreatlyV1beta1().GrafanaDashboards(source.Namespace)
-	converted, err := targets.Get(context.Background(), "sample-converted", metav1.GetOptions{})
+	converted, err := targets.Get(context.Background(), convertedDashboardName(source.Name), metav1.GetOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "desired", converted.Spec.Json)
-	assert.Equal(t, source.Name, sourceDashboardName(converted.Name))
 	untouched, err := targets.Get(context.Background(), source.Name, metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, "foreign", untouched.Spec.Json)
+	assert.Equal(t, oldCopy, untouched)
+}
+
+func TestUnmanagedDashboardLookupErrorIsRetried(t *testing.T) {
+	source := testSourceDashboard("sample", "source-uid", "desired")
+	betaClient := v1beta1fake.NewSimpleClientset()
+	betaClient.PrependReactor("get", "grafanadashboards", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.GetAction).GetName() != source.Name {
+			return false, nil, nil
+		}
+		return true, nil, errors.New("API get failed")
+	})
+	controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
+
+	err := controller.reconcileDashboard(context.Background(), dashboardQueueItem{
+		Namespace: source.Namespace,
+		Name:      source.Name,
+	})
+
+	require.Error(t, err)
+	assert.False(t, isPermanentDashboardError(err))
+	for _, action := range betaClient.Actions() {
+		assert.Equal(t, "get", action.GetVerb())
+	}
+}
+
+func TestUnmanagedDashboardEventsReconcileSourceWithSameName(t *testing.T) {
+	source := testSourceDashboard("sample", "source-uid", "desired")
+	unmanaged := testUnmanagedDashboard("sample")
+	betaClient := v1beta1fake.NewSimpleClientset(testTargetDashboard("sample", "desired"))
+	controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
+	startDashboardTestWorker(t, controller)
+	targets := betaClient.GrafanaIntegreatlyV1beta1().GrafanaDashboards(source.Namespace)
+	getCopy := func() error {
+		_, err := targets.Get(context.Background(), convertedDashboardName(source.Name), metav1.GetOptions{})
+		return err
+	}
+
+	_, err := targets.Create(context.Background(), unmanaged, metav1.CreateOptions{})
+	require.NoError(t, err)
+	controller.enqueueTargetDashboard(unmanaged)
+	require.Eventually(t, func() bool { return apierrs.IsNotFound(getCopy()) }, time.Second, 5*time.Millisecond)
+
+	require.NoError(t, targets.Delete(context.Background(), unmanaged.Name, metav1.DeleteOptions{}))
+	controller.enqueueDeletedTargetDashboard(unmanaged)
+	require.Eventually(t, func() bool { return getCopy() == nil }, time.Second, 5*time.Millisecond)
+}
+
+func TestTargetDashboardEventsEnqueueAffectedSources(t *testing.T) {
+	managed := testTargetDashboard("sample", "desired")
+	unmanaged := testUnmanagedDashboard(managed.Name)
+	changed := unmanaged.DeepCopy()
+	changed.Spec.Json = "changed"
+	tests := map[string]struct {
+		event func(*ConverterController)
+		want  []string
+	}{
+		"managed copy":             {func(c *ConverterController) { c.enqueueTargetDashboard(managed) }, []string{"sample"}},
+		"unmanaged dashboard":      {func(c *ConverterController) { c.enqueueTargetDashboard(unmanaged) }, []string{"sample-converted"}},
+		"unmanaged content change": {func(c *ConverterController) { c.enqueueUpdatedTargetDashboard(unmanaged, changed) }, nil},
+		"marker removed": {
+			func(c *ConverterController) { c.enqueueUpdatedTargetDashboard(managed, unmanaged) },
+			[]string{"sample", "sample-converted"},
+		},
+		"marker added": {
+			func(c *ConverterController) { c.enqueueUpdatedTargetDashboard(unmanaged, managed) },
+			[]string{"sample", "sample-converted"},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(), v1beta1fake.NewSimpleClientset())
+			defer controller.dashboardQueue.ShutDown()
+			test.event(controller)
+			var got []string
+			for controller.dashboardQueue.Len() > 0 {
+				item, _ := controller.dashboardQueue.Get()
+				controller.dashboardQueue.Done(item)
+				got = append(got, item.Name)
+			}
+			assert.ElementsMatch(t, test.want, got)
+		})
+	}
 }
 
 func testSourceDashboard(name string, uid types.UID, json string) *v1alpha1.GrafanaDashboard {
