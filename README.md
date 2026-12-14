@@ -58,21 +58,38 @@ Rolling back to a build without the suffix is not supported.
 
 Builds before the suffix named the converted dashboard like the legacy dashboard. The converter does not update or
 delete those copies, so each one diverges from its `-converted` replacement while both write the same dashboard in
-Grafana. Delete the old copies after the upgrade. This command deletes the converted dashboards without the suffix in
-one namespace:
+Grafana. Delete the old copies after the upgrade. This command deletes an old copy in one namespace only when Grafana
+Operator has imported its `-converted` replacement with the same Grafana UID:
 
 ```bash
-kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> -o name \
+kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> \
   -l app.kubernetes.io/managed-by-operator=grafana-operator-converter \
-  | grep -v -- '-converted$' | xargs -r kubectl delete -n <namespace>
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.uid}{"\n"}{end}' \
+  | awk '{ uid[$1] = $2 }
+      END {
+        for (name in uid) {
+          replacement = name "-converted"
+          if (name !~ /-converted$/ && uid[name] != "" && (replacement in uid) && uid[replacement] == uid[name])
+            print name
+        }
+      }' \
+  | xargs -r kubectl delete grafanadashboards.grafana.integreatly.org -n <namespace>
 ```
 
-The filter keeps names that end with `-converted`. An earlier build can also have made such a copy for a legacy
-dashboard that is itself named `<name>-converted`. If a legacy dashboard `<name>` exists, the converter reuses that copy
-as the copy of `<name>`, so do not delete it. Delete it by name only when no legacy dashboard `<name>` exists.
+The command keeps every other old copy, because deleting it can remove a dashboard that nothing restores:
 
-A legacy dashboard with a name longer than 243 characters gets no `-converted` copy, so the command deletes its only
-copy. Before you run the command, republish that dashboard under a shorter name and wait for its `-converted` copy.
+- The legacy dashboard was deleted or is not selected, so the old copy has no replacement.
+- The conversion failed, for example because an unmarked v1beta1 dashboard already has the name `<name>-converted`.
+  The converter log states the reason. Fix it, and then run the command again.
+- The legacy dashboard name is longer than 243 characters. Republish the dashboard under a shorter name, wait until its
+  `-converted` copy reports the `status.uid` of the old copy, and then delete the old copy by name.
+- The replacement has not been imported yet, or it has another Grafana UID. Wait for the import, or set the UID as
+  described below.
+
+The command also keeps names that end with `-converted`. An earlier build can have made such a copy for a legacy
+dashboard that is itself named `<name>-converted`. If a legacy dashboard `<name>` exists, the converter reuses that copy
+as the copy of `<name>`, so do not delete it. If no legacy dashboard `<name>` exists, delete the copy by name after
+`<name>-converted-converted` reports the expected `status.uid`.
 
 When the dashboard JSON sets no `uid`, Grafana Operator uses the `metadata.uid` of the converted dashboard as the
 dashboard UID in Grafana. The `-converted` replacement is a new resource, so it creates a second dashboard in Grafana,
@@ -90,7 +107,8 @@ copy on startup, so do steps 1 and 2 before you upgrade the converter:
 3. After the upgrade, check that `status.uid` of the `<name>-converted` dashboard has the value from step 1.
 
 A dashboard that is loaded from `spec.url` or `spec.grafanaCom` keeps its UID only when the JSON at that source sets
-`uid`.
+`uid`. Otherwise, the cleanup command keeps the old copy. After the `-converted` copy reports `status.uid` and you no
+longer need links to the old UID, delete the old copy by name.
 
 No converter release predates this ownership marker. If you deployed an unreleased build that created unmarked copies,
 verify their ownership before adding the marker manually. Unmarked resources are otherwise treated as external.
