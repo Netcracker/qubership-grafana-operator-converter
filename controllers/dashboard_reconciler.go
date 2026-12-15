@@ -62,20 +62,19 @@ func (c *ConverterController) enqueueSourceDashboard(object any) {
 	c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: dashboard.Name})
 }
 
-// enqueueTargetDashboard queues the legacy dashboard that a v1beta1 dashboard event affects.
-// A converter copy maps to its source. A dashboard without the ownership marker maps to the
-// legacy dashboard with the same name, because its presence decides whether that one is converted.
+// enqueueTargetDashboard queues the legacy dashboards that a v1beta1 dashboard event affects.
+// A converter copy affects its source. A dashboard without the ownership marker affects two:
+// the source whose copy needs this name, and the legacy dashboard that this one replaces.
 func (c *ConverterController) enqueueTargetDashboard(object any) {
 	dashboard, ok := object.(*v1beta1.GrafanaDashboard)
 	if !ok {
 		c.log.Error(fmt.Errorf("received %T", object), "Cannot enqueue target GrafanaDashboard: unexpected object type")
 		return
 	}
+	c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: sourceDashboardName(dashboard.Name)})
 	if !isConverterManaged(dashboard) {
 		c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: dashboard.Name})
-		return
 	}
-	c.dashboardQueue.Add(dashboardQueueItem{Namespace: dashboard.Namespace, Name: sourceDashboardName(dashboard.Name)})
 }
 
 func (c *ConverterController) enqueueUpdatedTargetDashboard(oldObject, newObject any) {

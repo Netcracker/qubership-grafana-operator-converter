@@ -876,6 +876,28 @@ func TestUnmanagedDashboardEventsReconcileSourceWithSameName(t *testing.T) {
 	require.Eventually(t, func() bool { return getCopy() == nil }, time.Second, 5*time.Millisecond)
 }
 
+func TestDeletingUnmanagedDashboardWithCopyNameResumesConversion(t *testing.T) {
+	source := testSourceDashboard("sample", "source-uid", "desired")
+	blocker := testUnmanagedDashboard(convertedDashboardName(source.Name))
+	betaClient := v1beta1fake.NewSimpleClientset(blocker)
+	controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
+	err := controller.reconcileDashboard(context.Background(), dashboardQueueItem{
+		Namespace: source.Namespace,
+		Name:      source.Name,
+	})
+	require.True(t, isPermanentDashboardError(err), "reconcileDashboard error = %v, want a permanent error", err)
+	startDashboardTestWorker(t, controller)
+
+	targets := betaClient.GrafanaIntegreatlyV1beta1().GrafanaDashboards(source.Namespace)
+	require.NoError(t, targets.Delete(context.Background(), blocker.Name, metav1.DeleteOptions{}))
+	controller.enqueueDeletedTargetDashboard(blocker)
+
+	require.Eventually(t, func() bool {
+		converted, getErr := targets.Get(context.Background(), blocker.Name, metav1.GetOptions{})
+		return getErr == nil && isConverterManaged(converted) && converted.Spec.Json == "desired"
+	}, time.Second, 5*time.Millisecond)
+}
+
 func TestTargetDashboardEventsEnqueueAffectedSources(t *testing.T) {
 	managed := testTargetDashboard("sample", "desired")
 	unmanaged := testUnmanagedDashboard(managed.Name)
@@ -885,8 +907,11 @@ func TestTargetDashboardEventsEnqueueAffectedSources(t *testing.T) {
 		event func(*ConverterController)
 		want  []string
 	}{
-		"managed copy":             {func(c *ConverterController) { c.enqueueTargetDashboard(managed) }, []string{"sample"}},
-		"unmanaged dashboard":      {func(c *ConverterController) { c.enqueueTargetDashboard(unmanaged) }, []string{"sample-converted"}},
+		"managed copy": {func(c *ConverterController) { c.enqueueTargetDashboard(managed) }, []string{"sample"}},
+		"unmanaged dashboard": {
+			func(c *ConverterController) { c.enqueueTargetDashboard(unmanaged) },
+			[]string{"sample", "sample-converted"},
+		},
 		"unmanaged content change": {func(c *ConverterController) { c.enqueueUpdatedTargetDashboard(unmanaged, changed) }, nil},
 		"marker removed": {
 			func(c *ConverterController) { c.enqueueUpdatedTargetDashboard(managed, unmanaged) },
