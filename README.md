@@ -61,90 +61,54 @@ Kubernetes limit of 253 characters. The converter logs the rejected write.
 
 Rolling back to a build without the suffix is not supported.
 
-Builds before the suffix named the converted dashboard like the legacy dashboard. The converter does not update or
-delete those copies, so each one diverges from its `-converted` replacement while both write the same dashboard in
-Grafana. If the dashboard JSON sets no `uid`, [prepare the Grafana UID](#prepare-the-grafana-uid) before the upgrade.
+### Upgrade from a build without the suffix
 
-Delete the old copies after the upgrade. This command deletes an old copy in one namespace only when its `-converted`
-replacement has the same Grafana UID and Grafana Operator has synchronized the current version of that replacement:
+Development builds before the suffix named the converted dashboard like the legacy dashboard. The converter does not
+update or delete those old copies. An old copy and its `-converted` replacement then overwrite each other in Grafana, or
+delete each other when their Grafana UIDs differ. To avoid that, delete the old copies while the converter is stopped.
 
-```bash
-kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> \
-  -l app.kubernetes.io/managed-by-operator=grafana-operator-converter \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.uid}{"\t"}{.metadata.generation}{"\t"}{.status.conditions[?(@.type=="DashboardSynchronized")].status}{"\t"}{.status.conditions[?(@.type=="DashboardSynchronized")].observedGeneration}{"\n"}{end}' \
-  | awk -F '\t' '
-      { uid[$1] = $2; synchronized[$1] = ($4 == "True" && $3 != "" && $3 == $5) }
-      END {
-        for (name in uid) {
-          replacement = name "-converted"
-          if (name ~ /-converted$/ || uid[name] == "" || !(replacement in uid)) continue
-          # Appending "" compares the UIDs as text. awk otherwise treats 010 and 10 as equal numbers.
-          if (synchronized[replacement] && (uid[replacement] "") == (uid[name] "")) print name
-        }
-      }' \
-  | xargs -r kubectl delete grafanadashboards.grafana.integreatly.org -n <namespace>
-```
+Converted dashboards are missing from Grafana from step 4 until Grafana Operator imports the replacements. A dashboard
+that the upgraded converter cannot convert stays missing until you fix the cause.
 
-The command keeps every other old copy, because deleting it can remove a dashboard that nothing restores:
-
-- The legacy dashboard was deleted or is not selected, so the old copy has no replacement.
-- The conversion failed, for example because an unmarked v1beta1 dashboard already has the name `<name>-converted`.
-  The converter log states the reason. Fix it, and then run the command again.
-- Grafana Operator has not synchronized the replacement, or the last synchronization failed. Check the
-  `DashboardSynchronized` condition of the replacement, and then run the command again.
-- The replacement has another Grafana UID. Follow
-  [Replace a dashboard without keeping its UID](#replace-a-dashboard-without-keeping-its-uid).
-- The legacy dashboard name is longer than 243 characters. Set the `status.uid` of the old copy as `uid` in the
-  dashboard JSON, and republish the dashboard under a shorter name. Delete the old copy by name when the new
-  `-converted` copy reports the same `status.uid` and its `DashboardSynchronized` condition is `True`.
-
-The command also keeps names that end with `-converted`. An earlier build can have made such a copy for a legacy
-dashboard that is itself named `<name>-converted`. If a legacy dashboard `<name>` exists, the converter reuses that copy
-as the copy of `<name>`, so do not delete it. If no legacy dashboard `<name>` exists, delete the copy by name when
-`<name>-converted-converted` reports the same `status.uid` and its `DashboardSynchronized` condition is `True`.
-
-### Prepare the Grafana UID
-
-When the dashboard JSON sets no `uid`, Grafana Operator uses the `metadata.uid` of the converted dashboard as the
-dashboard UID in Grafana. The `-converted` replacement is a new resource with another UID, so links to the old UID stop
-working. The old copy and the replacement also have the same title and folder, so Grafana Operator can delete the
-dashboard of one copy each time it synchronizes the other. The upgraded converter can also delete an old copy on
-startup, so do steps 1 and 2 before you upgrade the converter:
-
-1. Read the UID from `metadata.uid` of the old copy:
+1. Make sure that every legacy dashboard can be converted. Republish a dashboard under a shorter name if its name is
+   longer than 243 characters. If a v1beta1 dashboard without the converter label has the name `<name>-converted`,
+   republish that dashboard or the legacy dashboard `<name>` under another name.
+2. Keep the Grafana UIDs that existing links use. List the old copies in each namespace:
 
    ```bash
-   kubectl get grafanadashboards.grafana.integreatly.org <name> -n <namespace> -o jsonpath='{.metadata.uid}'
+   kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> \
+     -l app.kubernetes.io/managed-by-operator=grafana-operator-converter \
+     -o custom-columns=NAME:.metadata.name,RESOURCE_UID:.metadata.uid,GRAFANA_UID:.status.uid
    ```
 
-2. Set that value as `uid` in the dashboard JSON of the legacy dashboard: in `spec.json`, in `spec.gzipJson`, in the
-   dashboard object that `spec.jsonnet` renders, or in the ConfigMap that the dashboard references. For `spec.url` or
-   `spec.grafanaCom`, set it in the JSON at that source.
-3. After the upgrade, check that `status.uid` of the `<name>-converted` dashboard has the value from step 1.
-
-### Replace a dashboard without keeping its UID
-
-If you cannot set the UID, for example because you do not control the JSON behind `spec.url` or `spec.grafanaCom`,
-delete the old copy before the replacement exists. The dashboard gets a new UID, links to the old UID stop working, and
-the dashboard is missing from Grafana until the replacement is imported:
-
-1. Stop the earlier converter build, so that it does not recreate the old copy:
+   When the dashboard JSON sets no `uid`, Grafana uses `RESOURCE_UID`, and the replacement gets another UID. To keep the
+   UID, set the `RESOURCE_UID` value as `uid` in the dashboard JSON that the legacy dashboard contains or references. If
+   you cannot change that JSON, for example behind `spec.url` or `spec.grafanaCom`, links to the old UID stop working.
+3. Stop the converter, and wait until its pods are gone, so that it cannot recreate a deleted copy:
 
    ```bash
    kubectl scale deployment <converter-deployment> -n <converter-namespace> --replicas=0
+   kubectl wait pod -n <converter-namespace> -l <converter-pod-labels> --for=delete --timeout=2m
    ```
 
-2. Delete the old copy, and wait for the command to finish:
+   Continue only when `kubectl get pods -n <converter-namespace> -l <converter-pod-labels>` lists no pods.
+4. Delete the old copies in each namespace while Grafana Operator is running. This command deletes only converted
+   dashboards that still have a legacy dashboard with the same name, because the converter cannot recreate the others:
 
    ```bash
-   kubectl delete grafanadashboards.grafana.integreatly.org <name> -n <namespace>
+   {
+     kubectl get grafanadashboards.integreatly.org -n <namespace> --no-headers -o custom-columns=:.metadata.name
+     kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> --no-headers \
+       -o custom-columns=:.metadata.name -l app.kubernetes.io/managed-by-operator=grafana-operator-converter
+   } | sort | uniq -d | xargs -r kubectl delete grafanadashboards.grafana.integreatly.org -n <namespace>
    ```
 
-3. Upgrade the converter, and check that its deployment has a running replica.
-4. Check that the `DashboardSynchronized` condition of the `<name>-converted` dashboard is `True`.
+   The command deletes by name. Do not run it twice at the same time, and do not publish v1beta1 dashboards under the
+   legacy names until it finishes.
+5. Upgrade the converter, and check that its deployment has a running pod.
+6. Check that every `-converted` dashboard has a `DashboardSynchronized` condition with the status `True`.
 
-If you already upgraded and both copies exist, delete the old copy as in step 2. Grafana Operator restores the dashboard
-under the new UID on the next synchronization of the replacement.
+If you already upgraded, follow the same steps, and in step 5 scale the deployment back to one replica instead.
 
 ### Ownership marker and deletion
 
