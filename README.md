@@ -85,6 +85,15 @@ that the upgraded converter cannot convert stays missing until you fix the cause
    When the dashboard JSON sets no `uid`, Grafana uses `RESOURCE_UID`, and the replacement gets another UID. To keep the
    UID, set the `RESOURCE_UID` value as `uid` in the dashboard JSON that the legacy dashboard contains or references. If
    you cannot change that JSON, for example behind `spec.url` or `spec.grafanaCom`, links to the old UID stop working.
+
+   If several legacy dashboards use the same JSON, for example the same ConfigMap key, give each one its own copy of
+   the JSON and point each legacy dashboard at its copy before you set `uid`. Otherwise all of them get the last UID
+   written.
+
+   Keep the custom folders too. When deleting a dashboard leaves its folder empty, Grafana Operator deletes the folder,
+   and the replacement then recreates it by title with a new UID and without its permissions. In Grafana, save a
+   temporary dashboard into each folder that holds only converted dashboards. Delete the temporary dashboards after
+   step 6.
 3. Stop the converter, and wait until its pods are gone, so that it cannot recreate a deleted copy:
 
    ```bash
