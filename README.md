@@ -70,9 +70,10 @@ delete each other when their Grafana UIDs differ. To avoid that, delete the old 
 Converted dashboards are missing from Grafana from step 4 until Grafana Operator imports the replacements. A dashboard
 that the upgraded converter cannot convert stays missing until you fix the cause.
 
-1. Make sure that every legacy dashboard can be converted. Republish a dashboard under a shorter name if its name is
-   longer than 243 characters. If a v1beta1 dashboard without the converter label has the name `<name>-converted`,
-   republish that dashboard or the legacy dashboard `<name>` under another name.
+1. Find the legacy dashboards that the upgraded converter cannot convert: those with names longer than 243 characters,
+   and each `<name>` for which a v1beta1 dashboard without the converter label has the name `<name>-converted`. Plan to
+   republish the legacy dashboard or the other v1beta1 dashboard under another name. Republish a legacy dashboard only
+   after step 4, because step 4 deletes an old copy only while its legacy dashboard has the same name.
 2. Keep the Grafana UIDs that existing links use. List the old copies in each namespace:
 
    ```bash
@@ -96,19 +97,46 @@ that the upgraded converter cannot convert stays missing until you fix the cause
    dashboards that still have a legacy dashboard with the same name, because the converter cannot recreate the others:
 
    ```bash
-   {
-     kubectl get grafanadashboards.integreatly.org -n <namespace> --no-headers -o custom-columns=:.metadata.name
-     kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> --no-headers \
-       -o custom-columns=:.metadata.name -l app.kubernetes.io/managed-by-operator=grafana-operator-converter
-   } | sort | uniq -d | xargs -r kubectl delete grafanadashboards.grafana.integreatly.org -n <namespace>
+   legacy=$(kubectl get grafanadashboards.integreatly.org -n <namespace> --no-headers \
+       -o custom-columns=:.metadata.name) &&
+     copies=$(kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> --no-headers \
+       -o custom-columns=:.metadata.name -l app.kubernetes.io/managed-by-operator=grafana-operator-converter) &&
+     printf '%s\n%s\n' "$legacy" "$copies" | sed '/^$/d' | sort | uniq -d |
+     xargs -r kubectl delete grafanadashboards.grafana.integreatly.org -n <namespace>
    ```
 
-   The command deletes by name. Do not run it twice at the same time, and do not publish v1beta1 dashboards under the
-   legacy names until it finishes.
-5. Upgrade the converter, and check that its deployment has a running pod.
-6. Check that every `-converted` dashboard has a `DashboardSynchronized` condition with the status `True`.
+   The command fails when either listing fails. It deletes by name, so do not run it twice at the same time, and do not
+   publish v1beta1 dashboards under the legacy names until it finishes.
 
-If you already upgraded, follow the same steps, and in step 5 scale the deployment back to one replica instead.
+   The command keeps old copies whose legacy dashboard was deleted. They keep serving their dashboards in Grafana, and
+   nothing updates them. After the command succeeds, list them in the same shell:
+
+   ```bash
+   comm -13 <(printf '%s\n' "$legacy" | sed '/^$/d' | sort) \
+     <(printf '%s\n' "$copies" | sed '/^$/d; /-converted$/d' | sort)
+   ```
+
+   Before you publish a legacy dashboard under the name of a listed copy, delete that copy. Otherwise the copy and the
+   new `-converted` dashboard import into Grafana side by side, at the same Grafana UID when the JSON sets one.
+5. Republish the legacy dashboards that you found in step 1, then upgrade the converter, and check that its deployment
+   has a running pod.
+6. Check that every `-converted` dashboard has a `DashboardSynchronized` condition with the status `True`. Then list the
+   legacy dashboards in each namespace that have no converted dashboard:
+
+   ```bash
+   legacy=$(kubectl get grafanadashboards.integreatly.org -n <namespace> --no-headers \
+       -o custom-columns=:.metadata.name) &&
+     copies=$(kubectl get grafanadashboards.grafana.integreatly.org -n <namespace> --no-headers \
+       -o custom-columns=:.metadata.name -l app.kubernetes.io/managed-by-operator=grafana-operator-converter) &&
+     comm -23 <(printf '%s\n' "$legacy" | sed '/^$/d; s/$/-converted/' | sort) \
+       <(printf '%s\n' "$copies" | sed '/^$/d' | sort) | sed 's/-converted$//'
+   ```
+
+   A listed dashboard is expected only when the selectors exclude it, or a v1beta1 dashboard without the converter
+   label has its name. For any other, check the converter logs.
+
+If you already upgraded, follow the same steps. In step 5, scale the deployment back to one replica instead of
+upgrading.
 
 ### Ownership marker and deletion
 
