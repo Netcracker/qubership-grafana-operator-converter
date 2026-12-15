@@ -134,7 +134,7 @@ func TestMissingSourceLeavesManagedTargetUnchanged(t *testing.T) {
 
 	require.NoError(t, controller.reconcileDashboard(context.Background(), dashboardQueueItem{
 		Namespace: target.Namespace,
-		Name:      target.Name,
+		Name:      "sample",
 	}))
 
 	actual, err := betaClient.GrafanaIntegreatlyV1beta1().GrafanaDashboards(target.Namespace).Get(
