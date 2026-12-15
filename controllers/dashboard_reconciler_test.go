@@ -832,13 +832,14 @@ func TestManagedDashboardNamedLikeSourceDoesNotPreventConversion(t *testing.T) {
 }
 
 func TestUnmanagedDashboardLookupErrorIsRetried(t *testing.T) {
+	errLookup := errors.New("API get failed")
 	source := testSourceDashboard("sample", "source-uid", "desired")
 	betaClient := v1beta1fake.NewSimpleClientset()
 	betaClient.PrependReactor("get", "grafanadashboards", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if action.(k8stesting.GetAction).GetName() != source.Name {
 			return false, nil, nil
 		}
-		return true, nil, errors.New("API get failed")
+		return true, nil, errLookup
 	})
 	controller := newDashboardTestController(v1alpha1fake.NewSimpleClientset(source), betaClient)
 
@@ -847,7 +848,7 @@ func TestUnmanagedDashboardLookupErrorIsRetried(t *testing.T) {
 		Name:      source.Name,
 	})
 
-	require.Error(t, err)
+	require.ErrorIs(t, err, errLookup)
 	assert.False(t, isPermanentDashboardError(err))
 	for _, action := range betaClient.Actions() {
 		assert.Equal(t, "get", action.GetVerb())
