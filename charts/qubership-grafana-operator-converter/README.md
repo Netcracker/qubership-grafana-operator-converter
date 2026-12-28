@@ -64,6 +64,10 @@ the converter logs `Cannot reconcile GrafanaDashboard; waiting for a new event` 
 converted dashboard when no converted dashboard is present. A later match leaves a converted dashboard that is still
 present without the label, and logs the same error.
 
+The converter also skips a matching legacy dashboard while a `grafana.integreatly.org/v1beta1` dashboard without the
+label has the same namespace and name. It then deletes the labeled converted dashboard, if one exists, and converts the
+legacy dashboard again when the other dashboard is deleted.
+
 An invalid selector stops the converter before it starts watching. The error begins with
 `invalid dashboardLabelSelector[` or `invalid dashboardNamespaceSelector:`.
 

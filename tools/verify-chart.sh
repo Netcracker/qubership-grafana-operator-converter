@@ -32,7 +32,9 @@ helm template converter "${chart_dir}" \
 	--set grafana.converter.notification=false \
 	>"${render_dir}/dashboard-only-cluster.yaml"
 
-diff -u \
+# Golden files are compared with --ignore-blank-lines because Helm releases differ in the blank lines they emit
+# between rendered documents. Helm 4.3 adds two where earlier releases add none.
+diff -u --ignore-blank-lines \
 	"${expected_dir}/dashboard-only-cluster.golden.yaml" \
 	"${render_dir}/dashboard-only-cluster.yaml"
 
@@ -41,7 +43,7 @@ helm template converter "${chart_dir}" \
 	--show-only templates/rbac.yaml \
 	>"${render_dir}/all-converters-cluster.yaml"
 
-diff -u \
+diff -u --ignore-blank-lines \
 	"${expected_dir}/all-converters-cluster.golden.yaml" \
 	"${render_dir}/all-converters-cluster.yaml"
 
@@ -97,7 +99,7 @@ helm template converter "${chart_dir}" \
 	--set grafana.converter.notification=false \
 	>"${render_dir}/dashboard-leader-election.golden.yaml"
 
-diff -u \
+diff -u --ignore-blank-lines \
 	"${expected_dir}/dashboard-leader-election.golden.yaml" \
 	"${render_dir}/dashboard-leader-election.golden.yaml"
 
@@ -242,7 +244,7 @@ helm template converter "${chart_dir}" \
 	--values "${selector_values}" \
 	>"${render_dir}/dashboard-selectors-cluster.yaml"
 
-diff -u \
+diff -u --ignore-blank-lines \
 	"${expected_dir}/dashboard-selectors-cluster.golden.yaml" \
 	"${render_dir}/dashboard-selectors-cluster.yaml"
 
@@ -260,7 +262,7 @@ helm template converter "${chart_dir}" \
 	--values "${expected_dir}/dashboard-namespace-selector-empty.yaml" \
 	>"${render_dir}/dashboard-namespace-selector-empty.yaml"
 
-diff -u \
+diff -u --ignore-blank-lines \
 	"${expected_dir}/dashboard-selectors-cluster.golden.yaml" \
 	"${render_dir}/dashboard-namespace-selector-empty.yaml"
 
